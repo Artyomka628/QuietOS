@@ -1,0 +1,6 @@
+/build/
+/recovery/build
+/bins/
+*.pem
+*.der
+*.bin

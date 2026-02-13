@@ -1,0 +1,88 @@
+name: PR check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  build-windows:
+    name: Check
+    runs-on: windows-latest
+    env:
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.head_ref }}
+
+      - name: Install ESP-IDF v5.5
+        uses: espressif/install-esp-idf-action@v1
+        with:
+          version: "v5.5"
+
+      - name: Show idf.py version
+        shell: pwsh
+        run: |
+          idf.py --version || echo "idf.py not found or failed to run"
+
+      - name: Build and upload result
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          $log = "build.log"
+          Write-Host "Starting build: build.cmd build"
+          cmd.exe /c ".\build.cmd build 1> $log 2>&1"
+          $exit = $LASTEXITCODE
+
+          # Upload log to 0x0.st with secret=1 and expires=168
+          $uploadResp = curl -s -F "file=@$log" -F "secret=1" -F "expires=168" https://0x0.st
+          $logUrl = $uploadResp.Trim()
+          if (-not $logUrl) {
+            $logUrl = "Log upload failed (empty response from 0x0.st)"
+          }
+
+          # Compute UTC expiration time
+          $expUtc = (Get-Date).ToUniversalTime().AddHours(168).ToString("yyyy-MM-dd HH:mm 'UTC'")
+
+          # Prepare PR comment
+          if ($exit -eq 0) {
+            $comment = @"
+            Check PR: **Build succeeded** ✅
+
+            Build log: $logUrl
+
+            The log will be available until (UTC): $expUtc
+            "@
+          } else {
+            $comment = @"
+            Check PR: **Build failed** ❌
+
+            Build log: $logUrl
+
+            The log will be available until (UTC): $expUtc
+            "@
+          }
+          # Post comment to PR
+          $uri = "https://api.github.com/repos/$($env:REPO)/issues/$($env:PR_NUMBER)/comments"
+          $body = @{ body = $comment } | ConvertTo-Json
+          try {
+            Invoke-RestMethod -Uri $uri -Method Post -Headers @{
+              Authorization = "token $env:GITHUB_TOKEN"
+              "User-Agent"   = "github-actions"
+            } -Body $body -ContentType "application/json" -ErrorAction Stop
+            Write-Host "PR comment posted."
+          } catch {
+            Write-Warning "Failed to post PR comment: $($_.Exception.Message)"
+            Write-Host "Comment content:"
+            Write-Host $comment
+          }
+
+          # Exit with the same code as the build (so job status reflects build result)
+          if ($exit -ne 0) { exit $exit } else { exit 0 }
+
